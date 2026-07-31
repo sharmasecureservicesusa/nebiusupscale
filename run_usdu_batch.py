@@ -1,71 +1,202 @@
-import json
 import os
+import sys
+import json
 import time
-import urllib.request
+import uuid
+import shutil
 import subprocess
+import urllib.request
+import urllib.parse
 
-COMFY_URL = "http://127.0.0.1:8188"
+# -------------------------------------------------------------------
+# Global Configuration & Paths
+# -------------------------------------------------------------------
+# Automatically locate ComfyUI base path inside the container
+COMFYUI_DIR = os.getenv("COMFYUI_DIR", "/opt/ComfyUI")
+if not os.path.exists(COMFYUI_DIR) and os.path.exists("/workspace/ComfyUI"):
+    COMFYUI_DIR = "/workspace/ComfyUI"
 
-def start_comfy_server():
-    """Boots ComfyUI in headless API mode background process."""
-    print("Starting headless ComfyUI engine...")
-    proc = subprocess.Popen(
-        ["python", "/opt/ComfyUI/main.py", "--port", "8188", "--disable-auto-launch"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL
-    )
-    # Wait for server readiness
-    while True:
-        try:
-            urllib.request.urlopen(f"{COMFY_URL}/system_stats")
-            print("ComfyUI server is ready.")
-            break
-        except Exception:
-            time.sleep(1)
-    return proc
+SERVER_ADDRESS = "127.0.0.1:8188"
+INPUT_DIR = "/mnt/s3bucket/input"
+OUTPUT_DIR = "/mnt/s3bucket/output"
+WORKFLOW_FILE = "/app/workflow_api.json"
+
+# -------------------------------------------------------------------
+# 1. Parse Dynamic Resolution Multiplier
+# -------------------------------------------------------------------
+try:
+    upscale_factor = float(os.getenv("UPSCALE_FACTOR", "3.0"))
+except ValueError:
+    print("⚠️ Invalid UPSCALE_FACTOR provided. Defaulting to 3.0x")
+    upscale_factor = 3.0
+
+print(f"=== Target Resolution Multiplier: {upscale_factor}x ===")
+
+# -------------------------------------------------------------------
+# 2. ComfyUI Server & API Helpers
+# -------------------------------------------------------------------
+def ensure_comfyui_running():
+    """Checks if ComfyUI server is active; launches background instance if needed."""
+    try:
+        urllib.request.urlopen(f"http://{SERVER_ADDRESS}/system_stats", timeout=2)
+        print("✓ ComfyUI server is active and listening on port 8188.")
+        return None
+    except Exception:
+        print("Launching local ComfyUI server instance...")
+        main_py = os.path.join(COMFYUI_DIR, "main.py")
+        
+        proc = subprocess.Popen([
+            sys.executable, main_py,
+            "--listen", "127.0.0.1",
+            "--port", "8188",
+            "--disable-auto-launch"
+        ])
+        
+        # Poll until server responds
+        for _ in range(60):
+            try:
+                urllib.request.urlopen(f"http://{SERVER_ADDRESS}/system_stats", timeout=2)
+                print("✓ ComfyUI server initialized successfully!")
+                return proc
+            except Exception:
+                time.sleep(2)
+                
+        print("❌ Error: ComfyUI server failed to start within timeout.")
+        sys.exit(1)
 
 def queue_prompt(prompt_workflow):
-    """Submits the JSON workflow to the ComfyUI API."""
-    data = json.dumps({"prompt": prompt_workflow}).encode('utf-8')
-    req = urllib.request.Request(f"{COMFY_URL}/prompt", data=data, headers={'Content-Type': 'application/json'})
+    """Sends prompt payload to ComfyUI API endpoint."""
+    client_id = str(uuid.uuid4())
+    payload = json.dumps({"prompt": prompt_workflow, "client_id": client_id}).encode("utf-8")
+    req = urllib.request.Request(
+        f"http://{SERVER_ADDRESS}/prompt",
+        data=payload,
+        headers={"Content-Type": "application/json"}
+    )
     with urllib.request.urlopen(req) as response:
-        return json.loads(response.read())
+        res_data = json.loads(response.read().decode("utf-8"))
+        return res_data["prompt_id"]
 
-def run_batch():
-    server = start_comfy_server()
-    
-    input_dir = os.getenv("INPUT_DIR", "/mnt/data/input")
-    output_dir = os.getenv("OUTPUT_DIR", "/mnt/data/output")
-    
-    # Load your exported ComfyUI workflow (API Format)
-    with open("/app/workflow_api.json", "r") as f:
+def wait_for_completion(prompt_id):
+    """Polls history endpoint until processing finishes."""
+    while True:
+        try:
+            with urllib.request.urlopen(f"http://{SERVER_ADDRESS}/history/{prompt_id}") as resp:
+                history = json.loads(resp.read().decode("utf-8"))
+                if prompt_id in history:
+                    return history[prompt_id]
+        except Exception:
+            pass
+        time.sleep(2)
+
+# -------------------------------------------------------------------
+# 3. Main Batch Runner
+# -------------------------------------------------------------------
+def main():
+    os.makedirs(INPUT_DIR, exist_ok=True)
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+    # Fetch pending images from S3 input folder
+    image_files = [
+        f for f in os.listdir(INPUT_DIR)
+        if f.lower().endswith(('.png', '.jpg', '.jpeg', '.webp'))
+    ]
+
+    if not image_files:
+        print(f"No images found in {INPUT_DIR}. Nothing to process.")
+        sys.exit(0)
+
+    print(f"Found {len(image_files)} image(s) in input queue.")
+
+    # 1. Start Server
+    server_proc = ensure_comfyui_running()
+
+    # 2. Load API Workflow Structure
+    if not os.path.exists(WORKFLOW_FILE):
+        print(f"❌ Error: Workflow file not found at {WORKFLOW_FILE}")
+        sys.exit(1)
+
+    with open(WORKFLOW_FILE, "r") as f:
         base_workflow = json.load(f)
 
-    images = [f for f in os.listdir(input_dir) if f.lower().endswith(('png', 'jpg', 'jpeg', 'webp'))]
+    # 3. Identify Node References
+    load_image_node = None
+    usdu_node = None
 
-    for img_name in images:
-        print(f"Processing {img_name} with Ultimate SD Upscale...")
-        
-        # Target node IDs from your exported workflow_api.json
-        # Node 1: LoadImage | Node 2: SaveImage
-        base_workflow["1"]["inputs"]["image"] = os.path.join(input_dir, img_name)
-        base_workflow["2"]["inputs"]["filename_prefix"] = f"upscaled_{os.path.splitext(img_name)[0]}"
+    for node_id, node_data in base_workflow.items():
+        class_type = node_data.get("class_type", "")
+        if class_type == "LoadImage":
+            load_image_node = node_id
+        elif class_type == "UltimateSDUpscale":
+            usdu_node = node_id
 
-        # Trigger workflow
-        response = queue_prompt(base_workflow)
-        prompt_id = response["prompt_id"]
+    # Apply global upscale factor to workflow
+    if usdu_node:
+        base_workflow[usdu_node]["inputs"]["upscale_by"] = upscale_factor
+        print(f"✓ Configured UltimateSDUpscale (Node {usdu_node}) to {upscale_factor}x resolution.")
 
-        # Wait until processing is complete
-        while True:
-            history_req = urllib.request.urlopen(f"{COMFY_URL}/history/{prompt_id}")
-            history = json.loads(history_req.read())
-            if prompt_id in history:
-                print(f"Finished {img_name}")
-                break
-            time.sleep(2)
+    comfy_input_dir = os.path.join(COMFYUI_DIR, "input")
+    os.makedirs(comfy_input_dir, exist_ok=True)
 
-    print("Batch complete. Terminating container job.")
-    server.terminate()
+    # 4. Batch Execution Loop
+    for idx, img_name in enumerate(image_files, 1):
+        print(f"\n[{idx}/{len(image_files)}] Processing image: {img_name}")
+        src_input_path = os.path.join(INPUT_DIR, img_name)
+        target_output_path = os.path.join(OUTPUT_DIR, f"upscaled_{img_name}")
+
+        try:
+            # Copy source image into ComfyUI local input directory
+            comfy_temp_input = os.path.join(comfy_input_dir, img_name)
+            shutil.copy(src_input_path, comfy_temp_input)
+
+            # Build workflow copy for current image execution
+            current_workflow = json.loads(json.dumps(base_workflow))
+            if load_image_node:
+                current_workflow[load_image_node]["inputs"]["image"] = img_name
+
+            # Queue prompt & await completion
+            prompt_id = queue_prompt(current_workflow)
+            print(f"Queued Job ID: {prompt_id}. Upscaling in progress...")
+            history = wait_for_completion(prompt_id)
+
+            # Retrieve path to generated image output
+            outputs = history.get("outputs", {})
+            generated_full_path = None
+
+            for node_id, output_data in outputs.items():
+                if "images" in output_data and len(output_data["images"]) > 0:
+                    img_info = output_data["images"][0]
+                    generated_filename = img_info["filename"]
+                    subfolder = img_info.get("subfolder", "")
+                    comfy_out_dir = os.path.join(COMFYUI_DIR, "output", subfolder)
+                    generated_full_path = os.path.join(comfy_out_dir, generated_filename)
+                    break
+
+            # Verify and move generated image to S3 bucket
+            if generated_full_path and os.path.exists(generated_full_path):
+                shutil.move(generated_full_path, target_output_path)
+                print(f"✓ Saved result to S3 storage: {target_output_path}")
+
+                # Clean temporary local input copy
+                if os.path.exists(comfy_temp_input):
+                    os.remove(comfy_temp_input)
+
+                # Delete original source file from S3 input folder after confirmation
+                if os.path.exists(target_output_path):
+                    os.remove(src_input_path)
+                    print(f"🗑️ Cleaned original image from S3 input: {src_input_path}")
+            else:
+                print(f"⚠️ Output verification failed for {img_name}. Retaining input file.")
+
+        except Exception as e:
+            print(f"❌ Error processing {img_name}: {str(e)}")
+
+    # Clean up background process if managed by this script
+    if server_proc:
+        print("Terminating background ComfyUI instance...")
+        server_proc.terminate()
+
+    print("\n=== All batch jobs processed successfully ===")
 
 if __name__ == "__main__":
-    run_batch()
+    main()

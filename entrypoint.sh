@@ -1,35 +1,26 @@
 #!/bin/bash
-# entrypoint.sh
+set -e
 
-# 1. Setup S3 Credentials for s3fs
-echo "$S3_ACCESS_KEY:$S3_SECRET_KEY" > /etc/passwd-s3fs
-chmod 600 /etc/passwd-s3fs
+echo "=== Mounting Nebius Object Storage ==="
+mkdir -p /mnt/s3bucket
 
-mkdir -p /mnt/data
+# Configure S3 credentials and mount bucket if keys are provided
+if [ -n "$S3_ACCESS_KEY" ] && [ -n "$S3_SECRET_KEY" ]; then
+    echo "${S3_ACCESS_KEY}:${S3_SECRET_KEY}" > /tmp/passwd-s3fs
+    chmod 600 /tmp/passwd-s3fs
 
-# 2. Mount the Nebius S3 Bucket
-# Replace the URL with your specific Nebius region S3 endpoint
-echo "Mounting Nebius Object Storage..."
-s3fs $S3_BUCKET_NAME /mnt/data \
-    -o passwd_file=/etc/passwd-s3fs \
-    -o url=https://storage.eu-north1.nebius.cloud \
-    -o use_path_request_style \
-    -o allow_other \
-    -o uid=$(id -u) -o gid=$(id -g)
+    s3fs "${S3_BUCKET_NAME:-ai-upscale-bucket}" /mnt/s3bucket \
+        -o passwd_file=/tmp/passwd-s3fs \
+        -o url=https://storage.eu-north1.nebius.cloud \
+        -o use_path_request_style \
+        -o allow_other
+    
+    echo "Storage mounted successfully."
+else
+    echo "Warning: S3 credentials missing. Proceeding without mounting Object Storage..."
+fi
 
-# 3. Create symlinks so ComfyUI sees models stored in your bucket
-# This prevents you from downloading 20GB of models every time a job boots!
-mkdir -p /mnt/data/models/checkpoints
-mkdir -p /mnt/data/models/controlnet
-mkdir -p /mnt/data/models/upscale_models
+echo "=== Starting upscale batch job ==="
 
-ln -s /mnt/data/models/checkpoints/sd_xl_base_1.0.safetensors /opt/ComfyUI/models/checkpoints/
-ln -s /mnt/data/models/controlnet/controlnet-tile-sdxl.safetensors /opt/ComfyUI/models/controlnet/
-ln -s /mnt/data/models/upscale_models/RealESRGAN_x4plus.pth /opt/ComfyUI/models/upscale_models/
-
-# 4. Start the Batch Script
-export INPUT_DIR="/mnt/data/input"
-export OUTPUT_DIR="/mnt/data/output"
-
-echo "Storage mounted. Starting upscale batch job..."
-exec python /app/run_usdu_batch.py
+# Execute batch runner using python3 (Line 35 Fix)
+exec python3 /app/run_usdu_batch.py

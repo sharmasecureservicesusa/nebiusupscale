@@ -40,14 +40,11 @@
   },
   "7": {
     "inputs": {
-      "width": 0,
-      "height": 0,
       "upscale_method": "bilinear",
-      "megapixels": 1,
-      "factor": 0.5,
+      "scale_by": 0.5,
       "image": ["6", 0]
     },
-    "class_type": "ImageScale"
+    "class_type": "ImageScaleBy"
   },
   "8": {
     "inputs": {

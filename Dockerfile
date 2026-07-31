@@ -1,16 +1,22 @@
 FROM ghcr.io/ai-dock/comfyui:latest-cuda
 
-# Install Ultimate SD Upscale and s3fs for Nebius bucket mounting
-RUN apt-get update && apt-get install -y s3fs fuse && \
-    cd /opt/ComfyUI/custom_nodes && \
-    git clone https://github.com/ssitu/ComfyUI_UltimateSDUpscale --recursive
+# Link container package directly to your GitHub Repository
+LABEL org.opencontainers.image.source="https://github.com/adminsharmasecureservicescausa/nebiusupscale"
 
 WORKDIR /app
 
-COPY workflow_api.json /app/workflow_api.json
-COPY run_usdu_batch.py /app/run_usdu_batch.py
-COPY entrypoint.sh /app/entrypoint.sh
-RUN chmod +x /app/entrypoint.sh
+# Install dependencies and utilities
+RUN apt-get update && apt-get install -y \
+    s3fs \
+    dos2unix \
+    python3 \
+    python3-pip \
+    && rm -rf /var/lib/apt/lists/*
 
-# Use the shell script to mount S3 before running Python
+# Copy repository scripts
+COPY . /app
+
+# Convert Windows CRLF line endings to Linux LF and set execution permissions
+RUN dos2unix /app/entrypoint.sh && chmod +x /app/entrypoint.sh
+
 ENTRYPOINT ["/app/entrypoint.sh"]
