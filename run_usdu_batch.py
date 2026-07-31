@@ -35,33 +35,88 @@ print(f"=== Target Resolution Multiplier: {upscale_factor}x ===")
 # -------------------------------------------------------------------
 # 2. ComfyUI Server & API Helpers
 # -------------------------------------------------------------------
+def find_python_executable():
+    """Locates the virtual environment Python containing PyTorch & ComfyUI dependencies."""
+    candidates = [
+        "/opt/micromamba/envs/comfyui/bin/python",
+        "/workspace/ComfyUI/venv/bin/python",
+        "/opt/ComfyUI/venv/bin/python",
+        sys.executable
+    ]
+    for path in candidates:
+        if os.path.exists(path):
+            return path
+    return sys.executable
+
+def find_comfyui_dir():
+    """Locates the main ComfyUI installation directory."""
+    candidates = [
+        os.getenv("COMFYUI_DIR", ""),
+        "/workspace/ComfyUI",
+        "/opt/ComfyUI",
+        "/app/ComfyUI"
+    ]
+    for path in candidates:
+        if path and os.path.exists(os.path.join(path, "main.py")):
+            return path
+    return "/workspace/ComfyUI"
+
 def ensure_comfyui_running():
-    """Checks if ComfyUI server is active; launches background instance if needed."""
+    """Checks if ComfyUI server is active; launches background instance with live logging if needed."""
     try:
         urllib.request.urlopen(f"http://{SERVER_ADDRESS}/system_stats", timeout=2)
         print("✓ ComfyUI server is active and listening on port 8188.")
         return None
     except Exception:
         print("Launching local ComfyUI server instance...")
-        main_py = os.path.join(COMFYUI_DIR, "main.py")
+        python_bin = find_python_executable()
+        comfy_dir = find_comfyui_dir()
+        main_py = os.path.join(comfy_dir, "main.py")
         
-        proc = subprocess.Popen([
-            sys.executable, main_py,
-            "--listen", "127.0.0.1",
-            "--port", "8188",
-            "--disable-auto-launch"
-        ])
+        print(f"-> Using Python binary: {python_bin}")
+        print(f"-> Using ComfyUI main.py: {main_py}")
         
-        # Poll until server responds
+        if not os.path.exists(main_py):
+            print(f"❌ Error: main.py not found at {main_py}")
+            sys.exit(1)
+
+        # Launch background server process and capture output
+        proc = subprocess.Popen(
+            [
+                python_bin, main_py,
+                "--listen", "127.0.0.1",
+                "--port", "8188",
+                "--disable-auto-launch"
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1
+        )
+
+        # Poll until server responds, printing logs if process dies prematurely
         for _ in range(60):
+            if proc.poll() is not None:
+                print(f"❌ ComfyUI process exited prematurely with code: {proc.returncode}")
+                print("--- ComfyUI Startup Logs ---")
+                out, _ = proc.communicate()
+                print(out)
+                print("----------------------------")
+                sys.exit(1)
+
             try:
                 urllib.request.urlopen(f"http://{SERVER_ADDRESS}/system_stats", timeout=2)
                 print("✓ ComfyUI server initialized successfully!")
                 return proc
             except Exception:
                 time.sleep(2)
-                
-        print("❌ Error: ComfyUI server failed to start within timeout.")
+
+        print("❌ Error: ComfyUI server failed to start within 120s timeout.")
+        if proc.poll() is None:
+            proc.terminate()
+            out, _ = proc.communicate()
+            print("--- ComfyUI Startup Logs ---")
+            print(out)
         sys.exit(1)
 
 def queue_prompt(prompt_workflow):
