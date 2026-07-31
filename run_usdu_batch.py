@@ -2,6 +2,8 @@ import os
 import sys
 import json
 import time
+import glob
+import subprocess
 import uuid
 import shutil
 import subprocess
@@ -36,16 +38,36 @@ print(f"=== Target Resolution Multiplier: {upscale_factor}x ===")
 # 2. ComfyUI Server & API Helpers
 # -------------------------------------------------------------------
 def find_python_executable():
-    """Locates the virtual environment Python containing PyTorch & ComfyUI dependencies."""
+    """Locates the Python binary that contains PyTorch and ComfyUI dependencies."""
     candidates = [
+        "/opt/environments/python/comfyui/bin/python",
+        "/opt/environments/python/comfyui/bin/python3",
         "/opt/micromamba/envs/comfyui/bin/python",
+        "/opt/micromamba/envs/comfyui/bin/python3",
+        "/workspace/environments/python/comfyui/bin/python",
         "/workspace/ComfyUI/venv/bin/python",
         "/opt/ComfyUI/venv/bin/python",
-        sys.executable
     ]
+    
+    # 1. Test known container paths for PyTorch
     for path in candidates:
         if os.path.exists(path):
-            return path
+            res = subprocess.run([path, "-c", "import torch"], capture_output=True)
+            if res.returncode == 0:
+                print(f"✓ Found PyTorch in environment: {path}")
+                return path
+
+    # 2. Dynamic search if paths shift across image tags
+    print("Searching container directories for Python binary with PyTorch...")
+    for pattern in ["/opt/**/bin/python*", "/workspace/**/bin/python*"]:
+        for path in glob.glob(pattern, recursive=True):
+            if os.path.isfile(path) and os.access(path, os.X_OK) and not path.endswith("-config"):
+                res = subprocess.run([path, "-c", "import torch"], capture_output=True)
+                if res.returncode == 0:
+                    print(f"✓ Dynamically discovered PyTorch binary: {path}")
+                    return path
+
+    print("⚠️ Warning: Could not locate PyTorch environment. Falling back to sys.executable.")
     return sys.executable
 
 def find_comfyui_dir():
