@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - master
+  workflow_dispatch:
 
 env:
   REGISTRY: ghcr.io
@@ -15,18 +16,33 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write # Required to push images to GitHub Container Registry
+      packages: write
 
     steps:
       # 1. Checkout repository
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      # 2. Set up Docker Buildx for advanced caching & builds
+      # 2. FREE DISK SPACE (Fixes "no space left on device" for large CUDA builds)
+      - name: Free Disk Space on Runner
+        run: |
+          echo "=== Disk space before cleanup ==="
+          df -h
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /usr/local/share/powershell
+          sudo rm -rf /usr/local/share/chromium
+          sudo rm -rf /usr/local/lib/node_modules
+          sudo apt-get clean
+          echo "=== Disk space after cleanup ==="
+          df -h
+
+      # 3. Set up Docker Buildx
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      # 3. Log in to GitHub Container Registry (Uses auto-generated GITHUB_TOKEN)
+      # 4. Log in to GitHub Container Registry
       - name: Log in to GHCR
         uses: docker/login-action@v3
         with:
@@ -34,7 +50,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # 4. Generate Docker Tags and Labels (Commit SHA + 'latest')
+      # 5. Generate Docker Tags and Labels
       - name: Extract Docker Metadata
         id: meta
         uses: docker/metadata-action@v5
@@ -44,22 +60,20 @@ jobs:
             type=raw,value=latest
             type=sha,prefix=
 
-      # 5. Build Docker Image locally for testing
+      # 6. Build Docker Image locally for testing
       - name: Build Docker Image
         uses: docker/build-push-action@v6
         with:
           context: .
-          load: true # Exports image to the local Docker daemon so we can test it
+          load: true
           tags: test-image:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      # 6. Run Automated Container Sanity Tests
+      # 7. Run Automated Container Sanity Tests
       - name: Run Automated Container Sanity Tests
         run: |
           echo "=== Running Container Sanity Checks ==="
-          
-          # Test 1: Verify Python & Core Script Existence inside the built image
           docker run --rm --entrypoint python test-image:latest -c "
           import os
           print('Checking repo files...')
@@ -69,7 +83,6 @@ jobs:
           print('All core script files verified inside container!')
           "
 
-          # Test 2: Validate JSON syntax of workflow_api.json
           docker run --rm --entrypoint python test-image:latest -c "
           import json
           with open('/app/workflow_api.json') as f:
@@ -77,7 +90,7 @@ jobs:
           print('workflow_api.json successfully parsed as valid JSON!')
           "
 
-      # 7. Push Image to GHCR (Runs only if tests pass)
+      # 8. Push Image to GHCR
       - name: Push Docker Image to GHCR
         uses: docker/build-push-action@v6
         with:
