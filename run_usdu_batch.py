@@ -142,7 +142,7 @@ def ensure_comfyui_running():
         sys.exit(1)
 
 def queue_prompt(prompt_workflow):
-    """Sends prompt payload to ComfyUI API endpoint."""
+    """Sends prompt payload to ComfyUI API endpoint with detailed error catching."""
     client_id = str(uuid.uuid4())
     payload = json.dumps({"prompt": prompt_workflow, "client_id": client_id}).encode("utf-8")
     req = urllib.request.Request(
@@ -150,9 +150,19 @@ def queue_prompt(prompt_workflow):
         data=payload,
         headers={"Content-Type": "application/json"}
     )
-    with urllib.request.urlopen(req) as response:
-        res_data = json.loads(response.read().decode("utf-8"))
-        return res_data["prompt_id"]
+    try:
+        with urllib.request.urlopen(req) as response:
+            res_data = json.loads(response.read().decode("utf-8"))
+            return res_data["prompt_id"]
+    except urllib.error.HTTPError as e:
+        error_body = e.read().decode("utf-8")
+        print(f"\n❌ ComfyUI Prompt Validation Failed (HTTP 400):")
+        try:
+            parsed_err = json.loads(error_body)
+            print(json.dumps(parsed_err, indent=2))
+        except Exception:
+            print(error_body)
+        raise e
 
 def wait_for_completion(prompt_id):
     """Polls history endpoint until processing finishes."""
