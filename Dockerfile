@@ -14,7 +14,7 @@ RUN apt-get update && apt-get install -y \
     python3-pip \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Ultimate SD Upscale custom node safely
+# Install Ultimate SD Upscale node safely using git clone
 RUN git config --global --add safe.directory '*' && \
     mkdir -p /opt/ComfyUI/custom_nodes && \
     rm -rf /opt/ComfyUI/custom_nodes/ComfyUI_UltimateSDUpscale && \
