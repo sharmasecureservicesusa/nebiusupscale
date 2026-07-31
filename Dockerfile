@@ -14,10 +14,10 @@ RUN apt-get update && apt-get install -y \
     python3-pip \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Custom Nodes safely (clean existing folder first)
-RUN mkdir -p /opt/ComfyUI/custom_nodes && \
-    rm -rf /opt/ComfyUI/custom_nodes/ComfyUI_Ultimate_SD_Upscale && \
-    git clone --depth 1 https://github.com/ssitu/ComfyUI_Ultimate_SD_Upscale /opt/ComfyUI/custom_nodes/ComfyUI_Ultimate_SD_Upscale
+# Install Custom Nodes safely via tarball extraction
+RUN mkdir -p /opt/ComfyUI/custom_nodes/ComfyUI_Ultimate_SD_Upscale && \
+    wget -qO- https://github.com/ssitu/ComfyUI_Ultimate_SD_Upscale/archive/refs/heads/master.tar.gz | \
+    tar -xzf - --strip-components=1 -C /opt/ComfyUI/custom_nodes/ComfyUI_Ultimate_SD_Upscale
 
 # Create model directories
 RUN mkdir -p /opt/ComfyUI/models/checkpoints \
