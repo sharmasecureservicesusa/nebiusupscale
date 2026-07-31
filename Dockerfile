@@ -1,6 +1,5 @@
 FROM ghcr.io/ai-dock/comfyui:latest-cuda
 
-# Link container package directly to GitHub Repository
 LABEL org.opencontainers.image.source="https://github.com/adminsharmasecureservicescausa/nebiusupscale"
 
 WORKDIR /app
@@ -15,15 +14,16 @@ RUN apt-get update && apt-get install -y \
     python3-pip \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Custom Nodes (Ultimate SD Upscale)
+# Install Custom Nodes safely (clean existing folder first)
 RUN mkdir -p /opt/ComfyUI/custom_nodes && \
-    git clone https://github.com/ssitu/ComfyUI_Ultimate_SD_Upscale /opt/ComfyUI/custom_nodes/ComfyUI_Ultimate_SD_Upscale
+    rm -rf /opt/ComfyUI/custom_nodes/ComfyUI_Ultimate_SD_Upscale && \
+    git clone --depth 1 https://github.com/ssitu/ComfyUI_Ultimate_SD_Upscale /opt/ComfyUI/custom_nodes/ComfyUI_Ultimate_SD_Upscale
 
 # Create model directories
 RUN mkdir -p /opt/ComfyUI/models/checkpoints \
              /opt/ComfyUI/models/upscale_models \
              /opt/ComfyUI/models/controlnet
-
+             
 # Pre-download required models during image build (prevents GPU runtime delays)
 # 1. SDXL Base Checkpoint
 RUN wget -q -O /opt/ComfyUI/models/checkpoints/sd_xl_base_1.0.safetensors \
