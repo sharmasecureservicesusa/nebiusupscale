@@ -70,25 +70,23 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      # 7. Run Automated Container Sanity Tests
+# 7. Run Automated Container Sanity Tests
       - name: Run Automated Container Sanity Tests
         run: |
           echo "=== Running Container Sanity Checks ==="
-          docker run --rm --entrypoint python test-image:latest -c "
-          import os
+          
+          # Verify files and JSON syntax using python3 inside bash
+          docker run --rm --entrypoint /bin/bash test-image:latest -c "python3 -c \"
+          import os, json
           print('Checking repo files...')
           assert os.path.exists('/app/workflow_api.json'), 'Missing workflow_api.json!'
           assert os.path.exists('/app/run_usdu_batch.py'), 'Missing run_usdu_batch.py!'
           assert os.path.exists('/app/entrypoint.sh'), 'Missing entrypoint.sh!'
-          print('All core script files verified inside container!')
-          "
-
-          docker run --rm --entrypoint python test-image:latest -c "
-          import json
+          
           with open('/app/workflow_api.json') as f:
-              data = json.load(f)
-          print('workflow_api.json successfully parsed as valid JSON!')
-          "
+              json.load(f)
+          print('All core script files and workflow_api.json syntax verified inside container!')
+          \""
 
       # 8. Push Image to GHCR
       - name: Push Docker Image to GHCR
